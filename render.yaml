@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: bot-gastos
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: REASONING_PROVIDER
+        value: groq
+      - key: REASONING_API_KEY
+        sync: false
+      - key: REASONING_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: REASONING_MODEL
+        value: openai/gpt-oss-120b

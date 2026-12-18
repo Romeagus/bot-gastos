@@ -10,6 +10,7 @@
  *   4. En SIGINT/SIGTERM detiene el bot y cierra el pool.
  */
 
+import { createServer, type Server } from 'node:http';
 import { createBot } from './bot/bot.js';
 import { registerHandlers } from './bot/handlers/index.js';
 import { env } from './config/env.js';
@@ -20,6 +21,31 @@ import { createLogger } from './utils/logger.js';
 const log = createLogger('app');
 
 let shuttingDown = false;
+
+function startHealthServer(port: number): Server {
+  const server = createServer((req, res) => {
+    const path = req.url?.split('?')[0] ?? '/';
+    if (path === '/' || path === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          service: 'bot-gastos',
+          uptimeSec: Math.round(process.uptime()),
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end('Not Found');
+  });
+
+  server.listen(port, '0.0.0.0', () => {
+    log.info('Servidor HTTP de healthcheck escuchando', { port });
+  });
+
+  return server;
+}
 
 async function main(): Promise<void> {
   const dbHost = getDatabaseHost();
@@ -38,6 +64,15 @@ async function main(): Promise<void> {
   await pingDatabase();
   log.info('Conexion a PostgreSQL verificada');
 
+  // En hosts gratuitos tipo Render Web Service (750 hs/mes sin tarjeta), el
+  // entorno inyecta PORT y exige un endpoint HTTP vivo para pasar el healthcheck.
+  const rawPort = process.env.PORT;
+  const parsedPort = rawPort ? Number(rawPort) : 0;
+  const healthServer =
+    Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort < 65536
+      ? startHealthServer(parsedPort)
+      : null;
+
   const bot = createBot();
   registerHandlers(bot);
 
@@ -53,6 +88,11 @@ async function main(): Promise<void> {
 
     stopWeeklyReportJob();
     bot.stop(signal);
+    if (healthServer) {
+      await new Promise<void>((resolve) => {
+        healthServer.close(() => resolve());
+      });
+    }
     await closePool();
 
     log.info('Apagado ordenado completado');
