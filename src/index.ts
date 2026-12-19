@@ -20,18 +20,58 @@ import { createLogger } from './utils/logger.js';
 
 const log = createLogger('app');
 
+// Supabase Free pausa el proyecto tras 7 dias sin consultas SQL. Este intervalo
+// ejecuta un `SELECT 1` liviano como maximo 1 vez cada 12 hs aprovechando los
+// pings de /health, sin bloquear ni romper la respuesta HTTP.
+const DB_KEEPALIVE_INTERVAL_MS = 12 * 60 * 60 * 1_000;
+const DB_KEEPALIVE_RETRY_COOLDOWN_MS = 5 * 60 * 1_000;
+
 let shuttingDown = false;
 
 function startHealthServer(port: number): Server {
+  let lastDbPingOkAt = Date.now();
+  let lastDbPingAttemptAt = lastDbPingOkAt;
+  let dbPingInFlight = false;
+
+  const maybePingDatabase = (): void => {
+    if (shuttingDown || dbPingInFlight) {
+      return;
+    }
+    const now = Date.now();
+    const dueForKeepalive = now - lastDbPingOkAt >= DB_KEEPALIVE_INTERVAL_MS;
+    const pastRetryCooldown = now - lastDbPingAttemptAt >= DB_KEEPALIVE_RETRY_COOLDOWN_MS;
+    if (!dueForKeepalive || !pastRetryCooldown) {
+      return;
+    }
+
+    dbPingInFlight = true;
+    lastDbPingAttemptAt = now;
+    void pingDatabase()
+      .then(() => {
+        lastDbPingOkAt = Date.now();
+        log.info('Keepalive de PostgreSQL completado');
+      })
+      .catch((error: unknown) => {
+        log.warn('Fallo el keepalive de PostgreSQL', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      })
+      .finally(() => {
+        dbPingInFlight = false;
+      });
+  };
+
   const server = createServer((req, res) => {
     const path = req.url?.split('?')[0] ?? '/';
     if (path === '/' || path === '/health') {
+      maybePingDatabase();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(
         JSON.stringify({
           ok: true,
           service: 'bot-gastos',
           uptimeSec: Math.round(process.uptime()),
+          lastDbPingAgoSec: Math.round((Date.now() - lastDbPingOkAt) / 1_000),
         }),
       );
       return;
